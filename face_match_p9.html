@@ -1,0 +1,391 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Praktikum P9: Face Match & Deskriptor Objek</title>
+    <style>
+        body { font-family: system-ui, -apple-system, sans-serif; background: #f4f6f9; color: #1e293b; margin: 0; padding: 20px; }
+        .container { max-width: 1050px; margin: auto; background: #fff; padding: 25px; border-radius: 10px; box-shadow: 0 4px 12px rgba(0,0,0,0.08); }
+        h1 { font-size: 1.5rem; margin-bottom: 5px; color: #0f172a; }
+        p.subtitle { color: #64748b; margin-top: 0; margin-bottom: 20px; }
+        #status { padding: 10px 15px; background: #fef3c7; color: #92400e; border-radius: 6px; font-weight: 600; margin-bottom: 20px; }
+        #status.ready { background: #dcfce7; color: #166534; }
+        #status.error { background: #fee2e2; color: #991b1b; }
+        .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-bottom: 20px; }
+        .card { border: 1px solid #e2e8f0; padding: 15px; border-radius: 8px; text-align: center; background: #f8fafc; }
+        canvas { max-width: 100%; height: 220px; object-fit: contain; background: #0f172a; border-radius: 6px; margin-top: 10px; }
+        .controls { display: flex; flex-wrap: wrap; gap: 15px; align-items: center; background: #f1f5f9; padding: 15px; border-radius: 8px; margin-bottom: 20px; }
+        .opt-box { display: flex; flex-wrap: wrap; gap: 18px; align-items: center; background: #eff6ff; border: 1px solid #bfdbfe; padding: 12px 15px; border-radius: 8px; margin-bottom: 20px; font-size: 0.92rem; }
+        button { background: #2563eb; color: white; border: none; padding: 10px 20px; border-radius: 6px; font-weight: 600; cursor: pointer; }
+        button:disabled { background: #94a3b8; cursor: not-allowed; }
+        button:hover:not(:disabled) { background: #1d4ed8; }
+        .result-box { padding: 20px; border-radius: 8px; border: 2px solid #cbd5e1; display: none; }
+        .match { border-color: #22c55e; background: #f0fdf4; }
+        .no-match { border-color: #ef4444; background: #fef2f2; }
+        table { width: 100%; border-collapse: collapse; margin-top: 15px; font-size: 0.9rem; }
+        th, td { border: 1px solid #cbd5e1; padding: 8px 12px; text-align: left; }
+        th { background: #e2e8f0; }
+        .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 0.78rem; font-weight: 600; background: #dbeafe; color: #1e40af; }
+        @media (max-width: 700px) { .grid { grid-template-columns: 1fr; } }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <h1>Implementasi Face Matching (Pertemuan 9)</h1>
+    <p class="subtitle">Ekstraksi Deskriptor Warna (Histogram RGB), Bentuk (Momen Hu), Tekstur (LBP), dan Verifikasi Ambang NCC</p>
+
+    <div id="status">Memuat pustaka OpenCV.js... Harap tunggu.</div>
+
+    <div class="grid">
+        <div class="card">
+            <strong>Wajah Referensi (Objek A)</strong><br><br>
+            <input type="file" id="inputA" accept="image/*" disabled>
+            <canvas id="canvasA"></canvas>
+        </div>
+        <div class="card">
+            <strong>Wajah Uji (Objek B)</strong><br><br>
+            <input type="file" id="inputB" accept="image/*" disabled>
+            <canvas id="canvasB"></canvas>
+        </div>
+    </div>
+
+    <div class="controls">
+        <label for="threshold"><strong>Ambang Verifikasi (Threshold):</strong> <span id="threshVal">0.85</span></label>
+        <input type="range" id="threshold" min="0.50" max="0.99" step="0.01" value="0.85">
+        <button id="btnVerify" disabled>Jalankan Verifikasi Wajah</button>
+    </div>
+
+    <div class="opt-box">
+        <span class="badge">Optimasi Poin 5</span>
+        <label style="cursor:pointer;">
+            <input type="checkbox" id="useRoi"> Aktifkan Fokus ROI Wajah (Pangkas Latar Belakang)
+        </label>
+        <label style="cursor:pointer;">
+            <input type="checkbox" id="useLbp"> Aktifkan Fitur Tekstur LBP (Local Binary Pattern)
+        </label>
+    </div>
+
+    <div id="resultBox" class="result-box">
+        <h2 id="decisionText" style="margin-top:0;"></h2>
+        <p id="scoreDetail"></p>
+        <table>
+            <thead>
+                <tr>
+                    <th>Deskriptor / Metrik</th>
+                    <th>Objek A (Referensi)</th>
+                    <th>Objek B (Uji)</th>
+                    <th>Skor Kemiripan (NCC)</th>
+                </tr>
+            </thead>
+            <tbody id="metricsBody"></tbody>
+        </table>
+    </div>
+</div>
+
+<script src="https://docs.opencv.org/4.8.0/opencv.js"></script>
+
+<script>
+    let imgLoadedA = false, imgLoadedB = false;
+    let pollCount = 0;
+
+    function tungguOpenCvSiap() {
+        const status = document.getElementById('status');
+        pollCount++;
+
+        if (typeof cv !== 'undefined' && typeof cv.Mat === 'function' && typeof cv.imread === 'function') {
+            status.textContent = 'OpenCV.js Siap! Silakan unggah kedua gambar wajah.';
+            status.className = 'ready';
+            document.getElementById('inputA').disabled = false;
+            document.getElementById('inputB').disabled = false;
+            return;
+        }
+
+        if (pollCount > 75) {
+            status.textContent = 'Gagal memuat OpenCV.js. Periksa koneksi internet atau buka Console (F12) untuk melihat detail error.';
+            status.className = 'error';
+            return;
+        }
+
+        setTimeout(tungguOpenCvSiap, 200);
+    }
+
+    window.addEventListener('DOMContentLoaded', tungguOpenCvSiap);
+
+    document.getElementById('threshold').addEventListener('input', (e) => {
+        document.getElementById('threshVal').textContent = parseFloat(e.target.value).toFixed(2);
+    });
+
+    function loadImageToCanvas(inputElement, canvasId, flagSetter) {
+        inputElement.addEventListener('change', (e) => {
+            const file = e.target.files[0];
+            if (!file) return;
+            const img = new Image();
+            const objectUrl = URL.createObjectURL(file);
+
+            img.onload = () => {
+                const canvas = document.getElementById(canvasId);
+                const ctx = canvas.getContext('2d', { willReadFrequently: true });
+                canvas.width = 200;
+                canvas.height = 200;
+                ctx.clearRect(0, 0, 200, 200);
+                ctx.drawImage(img, 0, 0, 200, 200);
+                URL.revokeObjectURL(objectUrl);
+
+                flagSetter();
+                if (imgLoadedA && imgLoadedB) {
+                    document.getElementById('btnVerify').disabled = false;
+                }
+            };
+
+            img.onerror = () => {
+                URL.revokeObjectURL(objectUrl);
+                alert('Gagal memuat file gambar. Pastikan file berupa gambar yang valid.');
+            };
+
+            img.src = objectUrl;
+        });
+    }
+
+    loadImageToCanvas(document.getElementById('inputA'), 'canvasA', () => imgLoadedA = true);
+    loadImageToCanvas(document.getElementById('inputB'), 'canvasB', () => imgLoadedB = true);
+
+    /**
+     * Menghitung 7 Momen Hu dari objek hasil cv.moments()
+     * karena cv.HuMoments tidak terekspos langsung di OpenCV.js.
+     */
+    function hitungHuMomentsDariMoments(m) {
+        const nu20 = m.nu20 || 0, nu02 = m.nu02 || 0, nu11 = m.nu11 || 0;
+        const nu30 = m.nu30 || 0, nu12 = m.nu12 || 0, nu21 = m.nu21 || 0, nu03 = m.nu03 || 0;
+
+        const h1 = nu20 + nu02;
+        const d1 = nu20 - nu02;
+        const h2 = d1 * d1 + 4 * nu11 * nu11;
+
+        const a3 = nu30 - 3 * nu12;
+        const b3 = 3 * nu21 - nu03;
+        const h3 = a3 * a3 + b3 * b3;
+
+        const c4 = nu30 + nu12;
+        const d4 = nu21 + nu03;
+        const h4 = c4 * c4 + d4 * d4;
+
+        const h5 =
+            (nu30 - 3 * nu12) * c4 * (c4 * c4 - 3 * d4 * d4) +
+            (3 * nu21 - nu03) * d4 * (3 * c4 * c4 - d4 * d4);
+
+        const h6 =
+            d1 * (c4 * c4 - d4 * d4) +
+            4 * nu11 * c4 * d4;
+
+        const h7 =
+            (3 * nu21 - nu03) * c4 * (c4 * c4 - 3 * d4 * d4) -
+            (nu30 - 3 * nu12) * d4 * (3 * c4 * c4 - d4 * d4);
+
+        return [h1, h2, h3, h4, h5, h6, h7];
+    }
+
+    function hitungHistLBP(grayMat, bins = 16) {
+        const rows = grayMat.rows;
+        const cols = grayMat.cols;
+        const data = grayMat.data;
+        const hist = new Array(bins).fill(0);
+        const step = 256 / bins;
+
+        const dx = [-1,  0,  1,  1,  1,  0, -1, -1];
+        const dy = [-1, -1, -1,  0,  1,  1,  1,  0];
+
+        for (let y = 1; y < rows - 1; y++) {
+            for (let x = 1; x < cols - 1; x++) {
+                const center = data[y * cols + x];
+                let code = 0;
+                for (let k = 0; k < 8; k++) {
+                    const neighbor = data[(y + dy[k]) * cols + (x + dx[k])];
+                    if (neighbor >= center) {
+                        code |= (1 << k);
+                    }
+                }
+                const binIdx = Math.min(bins - 1, Math.floor(code / step));
+                hist[binIdx]++;
+            }
+        }
+
+        const norm = Math.hypot(...hist) || 1;
+        return hist.map(v => v / norm);
+    }
+
+    function ekstrakFiturObjek(canvasId, useRoi, useLbp) {
+        let fullSrc = cv.imread(canvasId);
+        let src = fullSrc;
+        let roiMat = null;
+
+        if (useRoi && fullSrc.cols >= 170 && fullSrc.rows >= 180) {
+            let rectRoi = new cv.Rect(30, 20, 140, 160);
+            roiMat = fullSrc.roi(rectRoi);
+            src = roiMat;
+        }
+
+        let rgb = new cv.Mat();
+        let gray = new cv.Mat();
+
+        cv.cvtColor(src, rgb, cv.COLOR_RGBA2RGB);
+        cv.cvtColor(src, gray, cv.COLOR_RGBA2GRAY);
+        cv.GaussianBlur(gray, gray, new cv.Size(5, 5), 0);
+
+        // 1. Histogram RGB (3 x 64 bins = 192 dimensi)
+        let channels = new cv.MatVector();
+        cv.split(rgb, channels);
+        let histVec = [];
+        let histSize = [64];
+        let ranges = [0, 256];
+        let mask = new cv.Mat();
+
+        for (let c = 0; c < 3; c++) {
+            let hist = new cv.Mat();
+            let chVec = new cv.MatVector();
+            chVec.push_back(channels.get(c));
+            cv.calcHist(chVec, [0], mask, hist, histSize, ranges, false);
+            cv.normalize(hist, hist, 1, 0, cv.NORM_L2);
+            for (let i = 0; i < 64; i++) {
+                histVec.push(hist.floatAt(i, 0));
+            }
+            hist.delete();
+            chVec.delete();
+        }
+
+        // 2. Kontur Utama & 7 Momen Hu
+        let binary = new cv.Mat();
+        cv.threshold(gray, binary, 0, 255, cv.THRESH_BINARY + cv.THRESH_OTSU);
+        let contours = new cv.MatVector();
+        let hierarchy = new cv.Mat();
+        cv.findContours(binary, contours, hierarchy, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE);
+
+        let maxArea = 0, maxIdx = -1;
+        for (let i = 0; i < contours.size(); i++) {
+            let area = cv.contourArea(contours.get(i));
+            if (area > maxArea) { maxArea = area; maxIdx = i; }
+        }
+
+        let huVec = new Array(7).fill(0);
+        let bentukInfo = { luas: 0, keliling: 0, rasioAspek: '0.00' };
+
+        if (maxIdx !== -1) {
+            let konturUtama = contours.get(maxIdx);
+            let keliling = cv.arcLength(konturUtama, true);
+            let rect = cv.boundingRect(konturUtama);
+            bentukInfo = {
+                luas: maxArea.toFixed(0),
+                keliling: keliling.toFixed(1),
+                rasioAspek: rect.height > 0 ? (rect.width / rect.height).toFixed(2) : '0.00'
+            };
+
+            let momen = cv.moments(konturUtama, false);
+            let huRaw = hitungHuMomentsDariMoments(momen);
+            for (let i = 0; i < 7; i++) {
+                let val = huRaw[i];
+                huVec[i] = (typeof val === 'number' && isFinite(val) && val !== 0)
+                    ? -Math.sign(val) * Math.log10(Math.abs(val))
+                    : 0;
+            }
+        }
+
+        // 3. Tekstur LBP (Opsional)
+        let lbpVec = useLbp ? hitungHistLBP(gray, 16) : null;
+
+        if (roiMat) roiMat.delete();
+        fullSrc.delete(); rgb.delete(); gray.delete(); channels.delete();
+        mask.delete(); binary.delete(); contours.delete(); hierarchy.delete();
+
+        return { histVec, huVec, lbpVec, bentukInfo };
+    }
+
+    function ncc(vecA, vecB) {
+        let dot = 0, normA = 0, normB = 0;
+        for (let i = 0; i < vecA.length; i++) {
+            dot += vecA[i] * vecB[i];
+            normA += vecA[i] * vecA[i];
+            normB += vecB[i] * vecB[i];
+        }
+        if (normA === 0 || normB === 0) return 0;
+        return dot / (Math.sqrt(normA) * Math.sqrt(normB));
+    }
+
+    function verifikasiWajah(fiturA, fiturB, ambang, useLbp) {
+        const skorWarna = ncc(fiturA.histVec, fiturB.histVec);
+        const skorBentuk = ncc(fiturA.huVec, fiturB.huVec);
+        let skorTekstur = null;
+        let skorGabungan = 0;
+
+        if (useLbp && fiturA.lbpVec && fiturB.lbpVec) {
+            skorTekstur = ncc(fiturA.lbpVec, fiturB.lbpVec);
+            skorGabungan = (0.45 * skorWarna) + (0.30 * skorBentuk) + (0.25 * skorTekstur);
+        } else {
+            skorGabungan = (0.6 * skorWarna) + (0.4 * skorBentuk);
+        }
+
+        const keputusan = skorGabungan >= ambang ? 'COCOK' : 'TIDAK COCOK';
+        return { skorWarna, skorBentuk, skorTekstur, skorGabungan, keputusan };
+    }
+
+    document.getElementById('btnVerify').addEventListener('click', () => {
+        try {
+            const ambang = parseFloat(document.getElementById('threshold').value);
+            const useRoi = document.getElementById('useRoi').checked;
+            const useLbp = document.getElementById('useLbp').checked;
+
+            const fiturA = ekstrakFiturObjek('canvasA', useRoi, useLbp);
+            const fiturB = ekstrakFiturObjek('canvasB', useRoi, useLbp);
+            const hasil = verifikasiWajah(fiturA, fiturB, ambang, useLbp);
+
+            const box = document.getElementById('resultBox');
+            const decisionText = document.getElementById('decisionText');
+            const scoreDetail = document.getElementById('scoreDetail');
+            const tbody = document.getElementById('metricsBody');
+
+            box.style.display = 'block';
+            box.className = 'result-box ' + (hasil.keputusan === 'COCOK' ? 'match' : 'no-match');
+            decisionText.textContent = `Keputusan Verifikasi: ${hasil.keputusan}`;
+            scoreDetail.innerHTML = `<strong>Skor Kemiripan Gabungan:</strong> ${hasil.skorGabungan.toFixed(4)} (Ambang Batas: ${ambang.toFixed(2)})`;
+
+            let barisLbp = '';
+            if (useLbp && hasil.skorTekstur !== null) {
+                barisLbp = `
+                    <tr>
+                        <td><strong>Tekstur LBP (16-bin)</strong></td>
+                        <td>Vektor 16 fitur ternormalisasi</td>
+                        <td>Vektor 16 fitur ternormalisasi</td>
+                        <td><strong>${hasil.skorTekstur.toFixed(4)}</strong></td>
+                    </tr>
+                `;
+            }
+
+            tbody.innerHTML = `
+                <tr>
+                    <td><strong>Histogram Warna (RGB 192-dim)</strong></td>
+                    <td>Vektor 192 fitur ternormalisasi</td>
+                    <td>Vektor 192 fitur ternormalisasi</td>
+                    <td><strong>${hasil.skorWarna.toFixed(4)}</strong></td>
+                </tr>
+                <tr>
+                    <td><strong>Momen Hu (7 Nilai Invarian)</strong></td>
+                    <td>[${fiturA.huVec.slice(0,3).map(v => v.toFixed(2)).join(', ')}, ...]</td>
+                    <td>[${fiturB.huVec.slice(0,3).map(v => v.toFixed(2)).join(', ')}, ...]</td>
+                    <td><strong>${hasil.skorBentuk.toFixed(4)}</strong></td>
+                </tr>
+                ${barisLbp}
+                <tr>
+                    <td><strong>Geometri Kontur Utama</strong></td>
+                    <td>Luas: ${fiturA.bentukInfo.luas}, Rasio: ${fiturA.bentukInfo.rasioAspek}</td>
+                    <td>Luas: ${fiturB.bentukInfo.luas}, Rasio: ${fiturB.bentukInfo.rasioAspek}</td>
+                    <td>-</td>
+                </tr>
+            `;
+        } catch (err) {
+            console.error('Error saat verifikasi:', err);
+            alert('Terjadi kesalahan saat memproses gambar: ' + err.message);
+        }
+    });
+</script>
+</body>
+</html>
