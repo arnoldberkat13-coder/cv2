@@ -102,7 +102,7 @@
             return;
         }
 
-        if (pollCount > 75) { // ~15 detik
+        if (pollCount > 75) {
             status.textContent = 'Gagal memuat OpenCV.js. Periksa koneksi internet atau buka Console (F12) untuk melihat detail error.';
             status.className = 'error';
             return;
@@ -151,6 +151,44 @@
     loadImageToCanvas(document.getElementById('inputA'), 'canvasA', () => imgLoadedA = true);
     loadImageToCanvas(document.getElementById('inputB'), 'canvasB', () => imgLoadedB = true);
 
+    /**
+     * Menghitung 7 Momen Hu dari objek hasil cv.moments()
+     * (Karena cv.HuMoments tidak tersedia langsung di bindings OpenCV.js)
+     */
+    function hitungHuMomentsDariMoments(m) {
+        const nu20 = m.nu20 || 0, nu02 = m.nu02 || 0, nu11 = m.nu11 || 0;
+        const nu30 = m.nu30 || 0, nu12 = m.nu12 || 0, nu21 = m.nu21 || 0, nu03 = m.nu03 || 0;
+
+        const h1 = nu20 + nu02;
+        const d1 = nu20 - nu02;
+        const h2 = d1 * d1 + 4 * nu11 * nu11;
+
+        const a3 = nu30 - 3 * nu12;
+        const b3 = 3 * nu21 - nu03;
+        const h3 = a3 * a3 + b3 * b3;
+
+        const c4 = nu30 + nu12;
+        const d4 = nu21 + nu03;
+        const h4 = c4 * c4 + d4 * d4;
+
+        const h5 =
+            (nu30 - 3 * nu12) * c4 * (c4 * c4 - 3 * d4 * d4) +
+            (3 * nu21 - nu03) * d4 * (3 * c4 * c4 - d4 * d4);
+
+        const h6 =
+            d1 * (c4 * c4 - d4 * d4) +
+            4 * nu11 * c4 * d4;
+
+        const h7 =
+            (3 * nu21 - nu03) * c4 * (c4 * c4 - 3 * d4 * d4) -
+            (nu30 - 3 * nu12) * d4 * (3 * c4 * c4 - d4 * d4);
+
+        return [h1, h2, h3, h4, h5, h6, h7];
+    }
+
+    /**
+     * OPTIMASI TAMBAHAN: Ekstraksi Histogram Tekstur LBP (Local Binary Pattern)
+     */
     function hitungHistLBP(grayMat, bins = 16) {
         const rows = grayMat.rows;
         const cols = grayMat.cols;
@@ -180,6 +218,9 @@
         return hist.map(v => v / norm);
     }
 
+    /**
+     * MODUL EKSTRAKSI DESKRIPTOR OBJEK (Materi P9 + Opsi Optimasi ROI & LBP)
+     */
     function ekstrakFiturObjek(canvasId, useRoi, useLbp) {
         let fullSrc = cv.imread(canvasId);
         let src = fullSrc;
@@ -233,7 +274,7 @@
         }
 
         let huVec = new Array(7).fill(0);
-        let bentukInfo = { luas: 0, keliling: 0, rasioAspek: 0 };
+        let bentukInfo = { luas: 0, keliling: 0, rasioAspek: '0.00' };
 
         if (maxIdx !== -1) {
             let konturUtama = contours.get(maxIdx);
@@ -246,13 +287,13 @@
             };
 
             let momen = cv.moments(konturUtama, false);
-            let hu = new cv.Mat();
-            cv.HuMoments(momen, hu);
+            let huRaw = hitungHuMomentsDariMoments(momen);
             for (let i = 0; i < 7; i++) {
-                let val = hu.doubleAt(i, 0);
-                huVec[i] = val !== 0 ? -Math.sign(val) * Math.log10(Math.abs(val)) : 0;
+                let val = huRaw[i];
+                huVec[i] = (typeof val === 'number' && isFinite(val) && val !== 0)
+                    ? -Math.sign(val) * Math.log10(Math.abs(val))
+                    : 0;
             }
-            hu.delete();
         }
 
         // 3. Tekstur LBP (Opsional)
